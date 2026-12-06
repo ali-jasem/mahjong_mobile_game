@@ -216,6 +216,17 @@ const HONOR_NAMES = ['', '東', '南', '西', '北', '白', '發', '中'];
 const HONOR_SUB = ['', 'E', 'S', 'W', 'N', 'Wh', 'Gr', 'Rd'];
 const WIND_LABELS = ['East', 'South', 'West', 'North'];
 
+const PEER_CONFIG = {
+  debug: 1,
+  config: {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:global.stun.twilio.com:3478' }
+    ]
+  }
+};
+
 const params = new URLSearchParams(location.search);
 const hostParam = params.get('host');
 const isHost = !hostParam;
@@ -249,30 +260,22 @@ let G = {
 };
 
 function initNetwork() {
-  peer = new Peer();
+  peer = new Peer(PEER_CONFIG);
+
   peer.on('open', (id) => {
     if (isHost) {
       inviteUrl = `${location.origin}${location.pathname}?host=${id}`;
-      document.getElementById('conn-status').textContent = 'Share your link so friends can join on their phones.';
+      document.getElementById('conn-status').textContent = 'Ready! Share link and keep this tab open.';
       document.getElementById('host-controls').classList.remove('hidden');
       renderLobby();
     } else {
       inviteUrl = location.href;
-      document.getElementById('conn-status').textContent = 'Connecting to host...';
-      hostConn = peer.connect(hostParam, { reliable: true });
-      hostConn.on('open', () => {
-        document.getElementById('conn-status').textContent = 'Connected! Claimed a seat.';
-        document.getElementById('guest-wait').classList.remove('hidden');
-        hostConn.send({ type: 'JOIN', name: `Player (${id.slice(0,4)})` });
-      });
-      hostConn.on('data', (msg) => {
-        if (msg.type === 'STATE') {
-          G = msg.state;
-          if (msg.yourSeat !== undefined) mySeat = msg.yourSeat;
-          syncUI();
-        }
-      });
+      connectToHost(id);
     }
+  });
+
+  peer.on('disconnected', () => {
+    if (!peer.destroyed) peer.reconnect();
   });
 
   if (isHost) {
@@ -301,6 +304,37 @@ function initNetwork() {
       });
     });
   }
+}
+
+function connectToHost(myId) {
+  let connected = false;
+  document.getElementById('conn-status').textContent = 'Connecting to host...';
+
+  const attempt = () => {
+    if (connected) return;
+    hostConn = peer.connect(hostParam, { reliable: true });
+
+    hostConn.on('open', () => {
+      connected = true;
+      document.getElementById('conn-status').textContent = 'Connected! Claimed a seat.';
+      document.getElementById('guest-wait').classList.remove('hidden');
+      hostConn.send({ type: 'JOIN', name: `Player (${myId.slice(0, 4)})` });
+    });
+
+    hostConn.on('data', (msg) => {
+      if (msg.type === 'STATE') {
+        G = msg.state;
+        if (msg.yourSeat !== undefined) mySeat = msg.yourSeat;
+        syncUI();
+      }
+    });
+  };
+
+  attempt();
+  const retryTimer = setInterval(() => {
+    if (connected) clearInterval(retryTimer);
+    else attempt();
+  }, 3000);
 }
 
 function shareInviteLink() {
@@ -475,7 +509,7 @@ function handleHostAction(seat, act) {
       delete G.pendingClaims[seat];
       resolvePendingClaims();
     } else {
-      G.pendingClaims[seat] = [act.claim]; // locked choice
+      G.pendingClaims[seat] = [act.claim];
       G.pendingClaims[seat].chosen = true;
       resolvePendingClaims();
     }
@@ -494,13 +528,11 @@ function evaluateClaimsAfterDiscard() {
 
     if (canWin([...p.hand, t])) list.push({ type: 'RON', prio: 3 });
 
-    // Only check Pon/Kan/Chi if Host enabled calls!
     if (G.allowCalls && !p.riichi) {
       const matches = p.hand.filter(x => x.suit === t.suit && x.num === t.num);
       if (matches.length >= 2) list.push({ type: 'PON', prio: 2 });
       if (matches.length === 3) list.push({ type: 'KAN', prio: 2 });
 
-      // Chi is strictly only allowed from left player (offset === 1)
       if (offset === 1 && t.suit !== 'z') {
         const has = n => p.hand.some(x => x.suit === t.suit && x.num === n);
         if (has(t.num - 2) && has(t.num - 1)) list.push({ type: 'CHI', nums: [t.num - 2, t.num - 1], prio: 1 });
@@ -543,13 +575,11 @@ function resolvePendingClaims() {
     return;
   }
 
-  // Wait until all prompting humans have responded
   if (activeSeats.some(s => !G.pendingClaims[s].chosen)) {
     broadcastState();
     return;
   }
 
-  // Pick highest priority claim (Ron > Pon/Kan > Chi)
   activeSeats.sort((a, b) => G.pendingClaims[b][0].prio - G.pendingClaims[a][0].prio);
   const winnerSeat = activeSeats[0];
   const claim = G.pendingClaims[winnerSeat][0];
@@ -759,7 +789,6 @@ function syncUI() {
   document.getElementById('setup-overlay').classList.add('hidden');
   const seat = mySeat >= 0 ? mySeat : 0;
 
-  // Score bar
   document.getElementById('score-bar').innerHTML = G.players.map((p, i) => {
     const wind = WIND_LABELS[(i - G.dealer + 4) % 4][0];
     return `<span class="badge ${i === G.turn ? 'active-turn' : ''}">${wind}:${p.score.toLocaleString()}</span>`;
@@ -771,7 +800,6 @@ function syncUI() {
   doraBox.innerHTML = '';
   if (G.doraInd) doraBox.appendChild(createTileEl(G.doraInd, 'small'));
 
-  // Relative seating: 0 = Me, 1 = Right, 2 = Across, 3 = Left
   const rel = [0, 1, 2, 3].map(off => (seat + off) % 4);
   const me = G.players[rel[0]];
 
@@ -784,7 +812,6 @@ function syncUI() {
     renderDiscards(`opp${off}-discards`, op.discards);
   });
 
-  // Across opponent concealed tiles
   const opp2Hand = document.getElementById('opp2-hand');
   opp2Hand.innerHTML = '';
   G.players[rel[2]].hand.forEach(() => {
@@ -793,7 +820,6 @@ function syncUI() {
     opp2Hand.appendChild(b);
   });
 
-  // My hand
   const myHandEl = document.getElementById('my-hand');
   myHandEl.innerHTML = '';
   me.hand.forEach((t, idx) => {
@@ -811,7 +837,6 @@ function syncUI() {
   renderMelds('my-melds', me.melds);
   renderDiscards('my-discards', me.discards);
 
-  // Actions
   const actEl = document.getElementById('actions');
   actEl.innerHTML = '';
 
@@ -857,7 +882,6 @@ function syncUI() {
     }
   }
 
-  // End modal
   const endModal = document.getElementById('end-modal');
   if (G.phase === 'ended' && G.endInfo) {
     document.getElementById('end-title').textContent = G.endInfo.title;
