@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>4-Player Riichi Mahjong</title>
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <style>
   :root {
     --felt: #1b5e20;
@@ -74,9 +75,7 @@
     height: clamp(24px, 6.2vw, 38px);
     box-shadow: 0 2px 0 var(--tile-shadow); cursor: default;
   }
-  .tile.tiny {
-    width: 14px; height: 20px; box-shadow: 0 1px 0 var(--tile-shadow); cursor: default;
-  }
+  .tile.tiny { width: 14px; height: 20px; box-shadow: 0 1px 0 var(--tile-shadow); cursor: default; }
   .tile.back { background: #e65100; border-color: #bf360c; cursor: default; }
   .tile.drawn { margin-left: 7px; }
   .tile.riichi-tile { transform: rotate(90deg); margin: 0 3px; }
@@ -130,12 +129,11 @@
   <div class="info-group" id="score-bar"></div>
   <div class="info-group">
     <span class="badge" id="call-badge">Calls: ON</span>
-    <button class="secondary" id="share-header-btn" onclick="shareInviteLink()">Share Link</button>
+    <button class="secondary" onclick="shareInviteLink()">Share Link</button>
   </div>
 </header>
 
 <div id="board">
-  <!-- Across Opponent (+2) -->
   <div class="top-opp">
     <div style="font-size:11px;" id="opp2-label">West</div>
     <div class="hand" id="opp2-hand" style="min-height:22px;"></div>
@@ -143,7 +141,6 @@
     <div class="discards" id="opp2-discards"></div>
   </div>
 
-  <!-- Left (+3), Center, Right (+1) -->
   <div class="middle-row">
     <div class="side-opp">
       <div style="font-size:11px;" id="opp3-label">North</div>
@@ -165,7 +162,6 @@
     </div>
   </div>
 
-  <!-- My Zone (0) -->
   <div class="hand-container">
     <div class="discards" id="my-discards"></div>
     <div id="actions"></div>
@@ -179,7 +175,7 @@
 <div id="setup-overlay" class="overlay">
   <div class="card">
     <h2 style="margin:0 0 6px;">4-Player Riichi Mahjong</h2>
-    <p id="conn-status" style="font-size:13px; color:#555; margin:0 0 12px;">Initializing link...</p>
+    <p id="conn-status" style="font-size:13px; color:#555; margin:0 0 12px;">Connecting to table...</p>
 
     <div id="seat-list"></div>
 
@@ -191,6 +187,7 @@
       <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
         <button onclick="shareInviteLink()">Copy / Share Link</button>
         <button class="secondary" onclick="fillBotsAndStart()">Start Game (Bots fill empty)</button>
+        <button class="danger" onclick="resetTable()">Reset Table</button>
       </div>
     </div>
 
@@ -212,187 +209,155 @@
 </div>
 
 <script>
+const FIREBASE_DB_URL = "https://mahjong-mobile-game-default-rtdb.europe-west1.firebasedatabase.app";
+
+firebase.initializeApp({ databaseURL: FIREBASE_DB_URL });
+const db = firebase.database();
+
 const HONOR_NAMES = ['', '東', '南', '西', '北', '白', '發', '中'];
 const HONOR_SUB = ['', 'E', 'S', 'W', 'N', 'Wh', 'Gr', 'Rd'];
 const WIND_LABELS = ['East', 'South', 'West', 'North'];
 
-const PEER_CONFIG = {
-  debug: 1,
-  config: {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:global.stun.twilio.com:3478' }
-    ]
-  }
-};
+// Persistent browser ID so refreshing or switching apps keeps your exact seat
+let myId = localStorage.getItem('mahjong_uid');
+if (!myId) {
+  myId = 'u_' + Math.random().toString(36).slice(2, 10);
+  localStorage.setItem('mahjong_uid', myId);
+}
 
 const params = new URLSearchParams(location.search);
-const hostParam = params.get('host');
-const isHost = !hostParam;
+let tableId = params.get('table');
+if (!tableId) {
+  tableId = 't_' + Math.random().toString(36).slice(2, 8);
+  history.replaceState(null, '', `?table=${tableId}`);
+}
 
-let peer = null;
-let mySeat = isHost ? 0 : -1;
-let connections = {}; // host tracks peerId -> seat
-let hostConn = null;    // guest connection to host
-let inviteUrl = '';
+const tableRef = db.ref(`tables/${tableId}`);
+const actionsRef = db.ref(`tables/${tableId}/actions`);
 
-// Authoritative game state (held by Host, broadcast to guests)
-let G = {
-  started: false,
-  allowCalls: true,
-  seats: [
-    { name: 'Host (P1)', type: 'human', peerId: 'HOST' },
-    { name: 'Waiting...', type: 'empty', peerId: null },
-    { name: 'Waiting...', type: 'empty', peerId: null },
-    { name: 'Waiting...', type: 'empty', peerId: null }
-  ],
-  wall: [],
-  doraInd: null,
-  players: [],
-  turn: 0,
-  dealer: 0,
-  roundNum: 1,
-  phase: 'discard', // 'discard' | 'claim' | 'ended'
-  lastDiscard: null,
-  pendingClaims: {}, // seatIdx -> array of claim objects
-  endInfo: null
-};
+let G = null;
+let mySeat = -1;
+let isHost = false;
 
-function initNetwork() {
-  peer = new Peer(PEER_CONFIG);
+function defaultState() {
+  return {
+    hostId: myId,
+    started: false,
+    allowCalls: true,
+    seats: [
+      { name: 'Host (P1)', type: 'human', uid: myId },
+      { name: 'Waiting...', type: 'empty', uid: '' },
+      { name: 'Waiting...', type: 'empty', uid: '' },
+      { name: 'Waiting...', type: 'empty', uid: '' }
+    ],
+    wall: [],
+    doraInd: null,
+    players: [],
+    turn: 0,
+    dealer: 0,
+    roundNum: 1,
+    phase: 'discard',
+    lastDiscard: null,
+    pendingClaims: {},
+    endInfo: null
+  };
+}
 
-  peer.on('open', (id) => {
-    if (isHost) {
-      inviteUrl = `${location.origin}${location.pathname}?host=${id}`;
-      document.getElementById('conn-status').textContent = 'Ready! Share link and keep this tab open.';
-      document.getElementById('host-controls').classList.remove('hidden');
-      renderLobby();
+function initTable() {
+  tableRef.once('value', (snap) => {
+    if (!snap.exists()) {
+      tableRef.set(defaultState());
     } else {
-      inviteUrl = location.href;
-      connectToHost(id);
+      const data = snap.val();
+      const seats = data.seats || [];
+      const alreadySeated = seats.findIndex(s => s.uid === myId);
+      if (alreadySeated === -1 && !data.started) {
+        const openSeat = seats.findIndex(s => s.type === 'empty');
+        if (openSeat !== -1) {
+          tableRef.child(`seats/${openSeat}`).set({
+            name: `Player ${openSeat + 1}`,
+            type: 'human',
+            uid: myId
+          });
+        }
+      }
     }
   });
 
-  peer.on('disconnected', () => {
-    if (!peer.destroyed) peer.reconnect();
+  tableRef.on('value', (snap) => {
+    if (!snap.exists()) return;
+    G = snap.val();
+    G.seats = G.seats || [];
+    G.players = (G.players || []).map(p => ({
+      ...p,
+      hand: p.hand || [],
+      melds: p.melds || [],
+      discards: p.discards || []
+    }));
+    G.wall = G.wall || [];
+    G.pendingClaims = G.pendingClaims || {};
+
+    isHost = (G.hostId === myId);
+    mySeat = G.seats.findIndex(s => s.uid === myId);
+    syncUI();
   });
 
-  if (isHost) {
-    peer.on('connection', (conn) => {
-      conn.on('data', (msg) => {
-        if (msg.type === 'JOIN') {
-          const openSeat = G.seats.findIndex(s => s.type === 'empty');
-          if (openSeat !== -1) {
-            connections[conn.peer] = { conn, seat: openSeat };
-            G.seats[openSeat] = { name: `Player ${openSeat + 1}`, type: 'human', peerId: conn.peer };
-            conn.send({ type: 'STATE', state: G, yourSeat: openSeat });
-            broadcastState();
-          }
-        } else {
-          const senderSeat = connections[conn.peer]?.seat;
-          if (senderSeat !== undefined) handleHostAction(senderSeat, msg);
-        }
-      });
-      conn.on('close', () => {
-        const seat = connections[conn.peer]?.seat;
-        if (seat !== undefined && !G.started) {
-          G.seats[seat] = { name: 'Waiting...', type: 'empty', peerId: null };
-          delete connections[conn.peer];
-          broadcastState();
-        }
-      });
-    });
-  }
+  actionsRef.on('child_added', (snap) => {
+    if (!isHost || !G) return;
+    const act = snap.val();
+    snap.ref.remove();
+    if (act && act.seat !== undefined) {
+      handleHostAction(act.seat, act);
+    }
+  });
 }
 
-function connectToHost(myId) {
-  let connected = false;
-  document.getElementById('conn-status').textContent = 'Connecting to host...';
+function saveState() {
+  if (isHost) tableRef.set(G);
+}
 
-  const attempt = () => {
-    if (connected) return;
-    hostConn = peer.connect(hostParam, { reliable: true });
-
-    hostConn.on('open', () => {
-      connected = true;
-      document.getElementById('conn-status').textContent = 'Connected! Claimed a seat.';
-      document.getElementById('guest-wait').classList.remove('hidden');
-      hostConn.send({ type: 'JOIN', name: `Player (${myId.slice(0, 4)})` });
-    });
-
-    hostConn.on('data', (msg) => {
-      if (msg.type === 'STATE') {
-        G = msg.state;
-        if (msg.yourSeat !== undefined) mySeat = msg.yourSeat;
-        syncUI();
-      }
-    });
-  };
-
-  attempt();
-  const retryTimer = setInterval(() => {
-    if (connected) clearInterval(retryTimer);
-    else attempt();
-  }, 3000);
+function resetTable() {
+  if (!isHost) return;
+  tableRef.set(defaultState());
 }
 
 function shareInviteLink() {
-  if (!inviteUrl) return;
+  const url = `${location.origin}${location.pathname}?table=${tableId}`;
   if (navigator.share) {
-    navigator.share({ title: '4P Riichi Mahjong', text: 'Join my Mahjong table:', url: inviteUrl }).catch(()=>{});
+    navigator.share({ title: '4P Riichi Mahjong', text: 'Join my Mahjong table:', url }).catch(() => {});
   } else {
-    navigator.clipboard.writeText(inviteUrl);
-    alert('Invite link copied! Paste and send it to your friends.');
+    navigator.clipboard.writeText(url);
+    alert('Invite link copied! Paste it in WhatsApp or Messages.');
   }
 }
 
 function toggleCallsSetting() {
   if (!isHost) return;
   G.allowCalls = document.getElementById('allow-calls-chk').checked;
-  broadcastState();
-}
-
-function broadcastState() {
-  if (!isHost) return;
-  Object.values(connections).forEach(({ conn, seat }) => {
-    if (conn.open) conn.send({ type: 'STATE', state: G, yourSeat: seat });
-  });
-  syncUI();
+  saveState();
 }
 
 function sendAction(action) {
+  if (mySeat < 0) return;
   if (isHost) {
     handleHostAction(mySeat, action);
-  } else if (hostConn && hostConn.open) {
-    hostConn.send(action);
+  } else {
+    actionsRef.push({ ...action, seat: mySeat });
   }
-}
-
-function renderLobby() {
-  const list = document.getElementById('seat-list');
-  list.innerHTML = G.seats.map((s, i) => `
-    <div class="seat-row">
-      <strong>${WIND_LABELS[i]}</strong>
-      <span>${s.name} ${i === mySeat ? '(You)' : ''}</span>
-      <span style="font-size:12px; color:#666;">${s.type === 'empty' ? 'Open' : s.type === 'bot' ? 'Bot' : 'Ready'}</span>
-    </div>
-  `).join('');
-  document.getElementById('call-badge').textContent = `Calls: ${G.allowCalls ? 'ON' : 'OFF'}`;
 }
 
 function fillBotsAndStart() {
   if (!isHost) return;
   G.seats.forEach((s, i) => {
     if (s.type === 'empty') {
-      G.seats[i] = { name: `Bot ${i + 1}`, type: 'bot', peerId: null };
+      G.seats[i] = { name: `Bot ${i + 1}`, type: 'bot', uid: '' };
     }
   });
   G.started = true;
   startRound();
 }
 
-/* --- Core Mahjong Logic (Host Authoritative) --- */
+/* --- Core Mahjong Logic --- */
 function createWall() {
   let deck = [];
   ['m', 'p', 's'].forEach(s => {
@@ -441,7 +406,7 @@ function startRound() {
   G.players.forEach(p => sortHand(p.hand));
   G.turn = G.dealer;
   drawTile(G.turn);
-  broadcastState();
+  saveState();
   scheduleBotIfNeeded();
 }
 
@@ -469,7 +434,7 @@ function handleHostAction(seat, act) {
       p.riichi = true;
       p.justDeclaredRiichi = true;
       p.score -= 1000;
-      broadcastState();
+      saveState();
     } else if (act.type === 'TSUMO') {
       const full14 = [...p.hand, ...(p.drawn ? [p.drawn] : [])];
       if (canWin(full14)) finishWin(seat, p.drawn, true);
@@ -482,7 +447,7 @@ function handleHostAction(seat, act) {
         sortHand(p.hand);
         p.melds.push(quad);
         drawTile(seat);
-        broadcastState();
+        saveState();
         scheduleBotIfNeeded();
       }
     } else if (act.type === 'DISCARD') {
@@ -509,8 +474,7 @@ function handleHostAction(seat, act) {
       delete G.pendingClaims[seat];
       resolvePendingClaims();
     } else {
-      G.pendingClaims[seat] = [act.claim];
-      G.pendingClaims[seat].chosen = true;
+      G.pendingClaims[seat] = { list: [act.claim], chosen: true };
       resolvePendingClaims();
     }
   }
@@ -544,12 +508,9 @@ function evaluateClaimsAfterDiscard() {
     if (list.length > 0) {
       if (p.type === 'bot') {
         const ron = list.find(c => c.type === 'RON');
-        if (ron) {
-          G.pendingClaims[s] = [ron];
-          G.pendingClaims[s].chosen = true;
-        }
+        if (ron) G.pendingClaims[s] = { list: [ron], chosen: true };
       } else {
-        G.pendingClaims[s] = list;
+        G.pendingClaims[s] = { list, chosen: false };
       }
     }
   }
@@ -560,7 +521,7 @@ function evaluateClaimsAfterDiscard() {
   } else {
     G.turn = (from + 1) % 4;
     drawTile(G.turn);
-    broadcastState();
+    saveState();
     scheduleBotIfNeeded();
   }
 }
@@ -570,19 +531,19 @@ function resolvePendingClaims() {
   if (activeSeats.length === 0) {
     G.turn = (G.lastDiscard.from + 1) % 4;
     drawTile(G.turn);
-    broadcastState();
+    saveState();
     scheduleBotIfNeeded();
     return;
   }
 
   if (activeSeats.some(s => !G.pendingClaims[s].chosen)) {
-    broadcastState();
+    saveState();
     return;
   }
 
-  activeSeats.sort((a, b) => G.pendingClaims[b][0].prio - G.pendingClaims[a][0].prio);
+  activeSeats.sort((a, b) => G.pendingClaims[b].list[0].prio - G.pendingClaims[a].list[0].prio);
   const winnerSeat = activeSeats[0];
-  const claim = G.pendingClaims[winnerSeat][0];
+  const claim = G.pendingClaims[winnerSeat].list[0];
   const t = G.lastDiscard.tile;
   G.pendingClaims = {};
   G.players[G.lastDiscard.from].discards.pop();
@@ -621,7 +582,7 @@ function resolvePendingClaims() {
     G.phase = 'discard';
   }
 
-  broadcastState();
+  saveState();
   scheduleBotIfNeeded();
 }
 
@@ -764,7 +725,7 @@ function finishWin(winnerIdx, winTile, isTsumo) {
     yaku,
     ptsText: `${han} Han — ${basePts.toLocaleString()} pts`
   };
-  broadcastState();
+  saveState();
 }
 
 /* --- Rendering --- */
@@ -783,8 +744,27 @@ function createTileEl(t, sizeClass = '') {
 }
 
 function syncUI() {
-  renderLobby();
-  if (!G.started) return;
+  if (!G) return;
+
+  document.getElementById('conn-status').textContent = isHost
+    ? 'Share your link so friends can join on their phones.'
+    : (mySeat >= 0 ? `Connected as Player ${mySeat + 1}!` : 'Table is full.');
+  document.getElementById('host-controls').classList.toggle('hidden', !isHost);
+  document.getElementById('guest-wait').classList.toggle('hidden', isHost);
+
+  document.getElementById('seat-list').innerHTML = G.seats.map((s, i) => `
+    <div class="seat-row">
+      <strong>${WIND_LABELS[i]}</strong>
+      <span>${s.name} ${i === mySeat ? '(You)' : ''}</span>
+      <span style="font-size:12px; color:#666;">${s.type === 'empty' ? 'Open' : s.type === 'bot' ? 'Bot' : 'Ready'}</span>
+    </div>
+  `).join('');
+  document.getElementById('call-badge').textContent = `Calls: ${G.allowCalls ? 'ON' : 'OFF'}`;
+
+  if (!G.started) {
+    document.getElementById('setup-overlay').classList.remove('hidden');
+    return;
+  }
 
   document.getElementById('setup-overlay').classList.add('hidden');
   const seat = mySeat >= 0 ? mySeat : 0;
@@ -839,9 +819,10 @@ function syncUI() {
 
   const actEl = document.getElementById('actions');
   actEl.innerHTML = '';
+  const myClaimObj = G.pendingClaims[seat];
 
-  if (G.phase === 'claim' && G.pendingClaims[seat] && !G.pendingClaims[seat].chosen) {
-    G.pendingClaims[seat].forEach(c => {
+  if (G.phase === 'claim' && myClaimObj && !myClaimObj.chosen) {
+    (myClaimObj.list || []).forEach(c => {
       const btn = document.createElement('button');
       if (c.type === 'RON') btn.className = 'danger';
       btn.textContent = c.type === 'CHI' ? `CHI (${c.nums.join('-')})` : c.type;
@@ -887,8 +868,8 @@ function syncUI() {
     document.getElementById('end-title').textContent = G.endInfo.title;
     const disp = document.getElementById('end-hand-display');
     disp.innerHTML = '';
-    G.endInfo.tiles.forEach(t => disp.appendChild(createTileEl(t, 'small')));
-    document.getElementById('end-yaku').innerHTML = G.endInfo.yaku
+    (G.endInfo.tiles || []).forEach(t => disp.appendChild(createTileEl(t, 'small')));
+    document.getElementById('end-yaku').innerHTML = (G.endInfo.yaku || [])
       .map(([n, h]) => `<div class="yaku-row"><span>${n}</span><span>${h} Han</span></div>`).join('');
     document.getElementById('end-points').textContent = G.endInfo.ptsText;
     document.getElementById('next-round-btn').classList.toggle('hidden', !isHost);
@@ -901,7 +882,7 @@ function syncUI() {
 function renderMelds(elId, melds) {
   const el = document.getElementById(elId);
   el.innerHTML = '';
-  melds.forEach(group => {
+  (melds || []).forEach(group => {
     const gDiv = document.createElement('div');
     gDiv.className = 'meld-group';
     group.forEach(t => gDiv.appendChild(createTileEl(t, 'small')));
@@ -912,10 +893,10 @@ function renderMelds(elId, melds) {
 function renderDiscards(elId, discards) {
   const el = document.getElementById(elId);
   el.innerHTML = '';
-  discards.forEach(t => el.appendChild(createTileEl(t, 'small')));
+  (discards || []).forEach(t => el.appendChild(createTileEl(t, 'small')));
 }
 
-initNetwork();
+initTable();
 </script>
 </body>
 </html>
