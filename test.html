@@ -463,6 +463,8 @@ function fillBotsAndStart() {
       G.seats[i] = { name: `Bot ${i + 1}`, type: 'bot', uid: '' };
     }
   });
+  G.dealer = Math.floor(Math.random() * 4);
+  G.roundNum = 1;
   G.started = true;
   startRound();
 }
@@ -990,7 +992,7 @@ function syncUI() {
 
   document.getElementById('seat-list').innerHTML = G.seats.map((s, i) => `
     <div class="seat-row">
-      <strong>P${i + 1} (${WIND_LABELS[i]})</strong>
+      <strong>P${i + 1}</strong>
       <span>${s.name} ${i === mySeat ? '(You)' : ''}</span>
       <span style="font-size:12px; color:#666;">${s.type === 'empty' ? 'Open' : s.type === 'bot' ? 'Bot' : 'Ready'}</span>
     </div>
