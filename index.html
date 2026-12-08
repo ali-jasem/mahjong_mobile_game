@@ -38,6 +38,22 @@
   button.secondary { background: #cfd8dc; box-shadow: 0 3px 0 #78909c; }
   button.danger { background: #ef5350; color: #fff; box-shadow: 0 3px 0 #b71c1c; }
 
+  /* Turn Banner */
+  #turn-banner {
+    text-align: center; padding: 5px 10px; font-size: 13px; font-weight: 700;
+    background: rgba(0, 0, 0, 0.35); color: rgba(255, 255, 255, 0.85);
+    letter-spacing: 0.4px; transition: all 0.2s ease; border-bottom: 1px solid rgba(255,255,255,0.08);
+  }
+  #turn-banner.my-turn {
+    background: linear-gradient(90deg, #ff8f00, #ffca28, #ff8f00);
+    color: #111; box-shadow: 0 2px 10px rgba(255, 179, 0, 0.45);
+    animation: pulseBanner 1.8s infinite ease-in-out;
+  }
+  @keyframes pulseBanner {
+    0%, 100% { filter: brightness(1); }
+    50% { filter: brightness(1.08); }
+  }
+
   /* Table Layout */
   #board {
     flex: 1; display: flex; flex-direction: column; justify-content: space-between;
@@ -69,6 +85,7 @@
     box-shadow: 0 3px 0 var(--tile-shadow), 0 4px 5px rgba(0,0,0,0.4);
     display: flex; flex-direction: column; justify-content: center; align-items: center;
     color: #111; font-weight: bold; cursor: pointer; position: relative;
+    transition: transform 0.12s, box-shadow 0.12s, opacity 0.12s;
   }
   .tile.small {
     width: clamp(17px, 4.4vw, 28px);
@@ -80,6 +97,20 @@
   .tile.drawn { margin-left: 7px; }
   .tile.riichi-tile { transform: rotate(90deg); margin: 0 3px; }
   .hand .tile:active { transform: translateY(-6px); }
+
+  /* Riichi Selection States */
+  .tile.riichi-valid {
+    box-shadow: 0 0 0 2px #ffca28, 0 4px 10px rgba(255, 202, 40, 0.85);
+    transform: translateY(-5px);
+  }
+  .tile.riichi-selected {
+    box-shadow: 0 0 0 3px #00e676, 0 6px 14px rgba(0, 230, 118, 0.9);
+    transform: translateY(-10px);
+  }
+  .tile.riichi-dim {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
 
   .t-num { font-size: clamp(11px, 3vw, 15px); line-height: 1; }
   .t-suit { font-size: clamp(12px, 3.4vw, 17px); line-height: 1.05; }
@@ -94,11 +125,28 @@
   .c-dragon-w { color: #546e7a; }
   .red-five { background: #fff3e0; }
 
-  .hand-container { display: flex; flex-direction: column; align-items: center; gap: 5px; width: 100%; }
+  .hand-container {
+    display: flex; flex-direction: column; align-items: center; gap: 5px; width: 100%;
+    padding: 6px 4px; border-radius: 10px; transition: box-shadow 0.2s, background 0.2s;
+  }
+  .hand-container.my-turn-glow {
+    background: rgba(255, 179, 0, 0.12);
+    box-shadow: inset 0 0 0 2px rgba(255, 202, 40, 0.65);
+  }
   .hand { display: flex; justify-content: center; flex-wrap: nowrap; gap: 2px; min-height: 40px; width: 100%; }
   .melds { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
   .meld-group { display: flex; gap: 1px; background: rgba(0,0,0,0.25); padding: 2px; border-radius: 4px; }
   #actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; min-height: 34px; }
+
+  /* Riichi Wait Preview Panel */
+  #riichi-preview {
+    background: rgba(10, 35, 14, 0.94); border: 1px solid #ffb300;
+    border-radius: 8px; padding: 8px 10px; width: 100%; max-width: 420px;
+    display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px;
+  }
+  .wait-tiles-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+  .wait-item { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .wait-count { font-size: 10px; color: #ffca28; font-weight: bold; }
 
   /* Overlays */
   .overlay {
@@ -129,9 +177,12 @@
   <div class="info-group" id="score-bar"></div>
   <div class="info-group">
     <span class="badge" id="call-badge">Calls: ON</span>
+    <button class="secondary" id="undo-btn" onclick="sendAction({type:'UNDO'})" disabled>Undo</button>
     <button class="secondary" onclick="shareInviteLink()">Share Link</button>
   </div>
 </header>
+
+<div id="turn-banner">Waiting for game...</div>
 
 <div id="board">
   <div class="top-opp">
@@ -162,8 +213,9 @@
     </div>
   </div>
 
-  <div class="hand-container">
+  <div class="hand-container" id="my-zone">
     <div class="discards" id="my-discards"></div>
+    <div id="riichi-preview" class="hidden"></div>
     <div id="actions"></div>
     <div class="melds" id="my-melds"></div>
     <div class="hand" id="my-hand"></div>
@@ -218,7 +270,6 @@ const HONOR_NAMES = ['', '東', '南', '西', '北', '白', '發', '中'];
 const HONOR_SUB = ['', 'E', 'S', 'W', 'N', 'Wh', 'Gr', 'Rd'];
 const WIND_LABELS = ['East', 'South', 'West', 'North'];
 
-// Persistent browser ID so refreshing or switching apps keeps your exact seat
 let myId = localStorage.getItem('mahjong_uid');
 if (!myId) {
   myId = 'u_' + Math.random().toString(36).slice(2, 10);
@@ -239,11 +290,19 @@ let G = null;
 let mySeat = -1;
 let isHost = false;
 
+// Local UI state for interactive Riichi discard selection
+let riichiSelectMode = false;
+let riichiSelectedChoice = null; // { isDrawn: boolean, index: number }
+
+// Host-side undo stack (stores serialized snapshots before human moves)
+let undoStack = [];
+
 function defaultState() {
   return {
     hostId: myId,
     started: false,
     allowCalls: true,
+    canUndo: false,
     seats: [
       { name: 'Host (P1)', type: 'human', uid: myId },
       { name: 'Waiting...', type: 'empty', uid: '' },
@@ -299,6 +358,13 @@ function initTable() {
 
     isHost = (G.hostId === myId);
     mySeat = G.seats.findIndex(s => s.uid === myId);
+
+    // Reset local Riichi picker if it's no longer our discard turn
+    if (G.phase !== 'discard' || G.turn !== mySeat) {
+      riichiSelectMode = false;
+      riichiSelectedChoice = null;
+    }
+
     syncUI();
   });
 
@@ -312,12 +378,25 @@ function initTable() {
   });
 }
 
+function pushUndoSnapshot() {
+  if (!isHost) return;
+  const copy = JSON.parse(JSON.stringify(G));
+  delete copy.canUndo;
+  undoStack.push(copy);
+  if (undoStack.length > 20) undoStack.shift();
+  G.canUndo = undoStack.length > 0;
+}
+
 function saveState() {
-  if (isHost) tableRef.set(G);
+  if (isHost) {
+    G.canUndo = undoStack.length > 0;
+    tableRef.set(G);
+  }
 }
 
 function resetTable() {
   if (!isHost) return;
+  undoStack = [];
   tableRef.set(defaultState());
 }
 
@@ -384,6 +463,7 @@ function sortHand(hand) {
 }
 
 function startRound() {
+  undoStack = [];
   G.endInfo = null;
   G.wall = createWall();
   G.doraInd = G.wall.pop();
@@ -421,6 +501,15 @@ function drawTile(pIdx) {
 }
 
 function handleHostAction(seat, act) {
+  if (act.type === 'UNDO') {
+    if (undoStack.length === 0) return;
+    const prev = undoStack.pop();
+    prev.canUndo = undoStack.length > 0;
+    G = prev;
+    tableRef.set(G);
+    return;
+  }
+
   if (act.type === 'NEXT_ROUND') {
     G.dealer = (G.dealer + 1) % 4;
     if (G.dealer === 0) G.roundNum++;
@@ -430,28 +519,16 @@ function handleHostAction(seat, act) {
 
   if (G.phase === 'discard' && seat === G.turn) {
     const p = G.players[seat];
-    if (act.type === 'RIICHI' && canDeclareRiichi(p)) {
+
+    // Atomic Riichi + Discard action (locks in Riichi and discards the chosen tile)
+    if (act.type === 'RIICHI_DISCARD' && canDeclareRiichi(p)) {
+      const sub13 = getRemaining13(p, act.isDrawn, act.index);
+      if (!isTenpai(sub13)) return; // Reject invalid non-tenpai discard
+
+      pushUndoSnapshot();
       p.riichi = true;
-      p.justDeclaredRiichi = true;
       p.score -= 1000;
-      saveState();
-    } else if (act.type === 'TSUMO') {
-      const full14 = [...p.hand, ...(p.drawn ? [p.drawn] : [])];
-      if (canWin(full14)) finishWin(seat, p.drawn, true);
-    } else if (act.type === 'CLOSED_KAN') {
-      const all = [...p.hand, ...(p.drawn ? [p.drawn] : [])];
-      const quad = all.filter(x => x.suit === act.suit && x.num === act.num);
-      if (quad.length === 4) {
-        p.hand = all.filter(x => !(x.suit === act.suit && x.num === act.num));
-        p.drawn = null;
-        sortHand(p.hand);
-        p.melds.push(quad);
-        drawTile(seat);
-        saveState();
-        scheduleBotIfNeeded();
-      }
-    } else if (act.type === 'DISCARD') {
-      if (p.riichi && !act.isDrawn) return;
+
       let tile;
       if (act.isDrawn && p.drawn) {
         tile = p.drawn;
@@ -461,15 +538,52 @@ function handleHostAction(seat, act) {
         if (p.drawn) { p.hand.push(p.drawn); p.drawn = null; }
         sortHand(p.hand);
       }
-      if (p.justDeclaredRiichi) {
-        tile.isRiichiDiscard = true;
-        p.justDeclaredRiichi = false;
+      tile.isRiichiDiscard = true;
+      p.discards.push(tile);
+      G.lastDiscard = { tile, from: seat };
+      evaluateClaimsAfterDiscard();
+      return;
+    }
+
+    if (act.type === 'TSUMO') {
+      const full14 = [...p.hand, ...(p.drawn ? [p.drawn] : [])];
+      if (canWin(full14)) {
+        pushUndoSnapshot();
+        finishWin(seat, p.drawn, true);
+      }
+    } else if (act.type === 'CLOSED_KAN') {
+      const all = [...p.hand, ...(p.drawn ? [p.drawn] : [])];
+      const quad = all.filter(x => x.suit === act.suit && x.num === act.num);
+      if (quad.length === 4) {
+        pushUndoSnapshot();
+        p.hand = all.filter(x => !(x.suit === act.suit && x.num === act.num));
+        p.drawn = null;
+        sortHand(p.hand);
+        p.melds.push(quad);
+        drawTile(seat);
+        saveState();
+        scheduleBotIfNeeded();
+      }
+    } else if (act.type === 'DISCARD') {
+      // Once in Riichi, player can only discard their newly drawn tile
+      if (p.riichi && !act.isDrawn) return;
+      if (p.type === 'human') pushUndoSnapshot();
+
+      let tile;
+      if (act.isDrawn && p.drawn) {
+        tile = p.drawn;
+        p.drawn = null;
+      } else {
+        tile = p.hand.splice(act.index, 1)[0];
+        if (p.drawn) { p.hand.push(p.drawn); p.drawn = null; }
+        sortHand(p.hand);
       }
       p.discards.push(tile);
       G.lastDiscard = { tile, from: seat };
       evaluateClaimsAfterDiscard();
     }
   } else if (G.phase === 'claim' && G.pendingClaims[seat]) {
+    pushUndoSnapshot();
     if (act.type === 'PASS') {
       delete G.pendingClaims[seat];
       resolvePendingClaims();
@@ -602,7 +716,14 @@ function scheduleBotIfNeeded() {
   }
 }
 
-/* --- Hand Evaluation & Scoring --- */
+/* --- Hand Evaluation, Tenpai Waits & Scoring --- */
+const ALL_UNIQUE_TILES = (() => {
+  const list = [];
+  ['m', 'p', 's'].forEach(s => { for (let n = 1; n <= 9; n++) list.push({ suit: s, num: n }); });
+  for (let n = 1; n <= 7; n++) list.push({ suit: 'z', num: n });
+  return list;
+})();
+
 function canWin(tiles) {
   if (tiles.length === 14) {
     const counts = getCounts(tiles);
@@ -649,10 +770,33 @@ function canFormMelds(counts) {
 }
 
 function isTenpai(hand13) {
-  const testTiles = [];
-  ['m', 'p', 's'].forEach(s => { for (let n = 1; n <= 9; n++) testTiles.push({ suit: s, num: n }); });
-  for (let n = 1; n <= 7; n++) testTiles.push({ suit: 'z', num: n });
-  return testTiles.some(t => canWin([...hand13, t]));
+  return ALL_UNIQUE_TILES.some(t => canWin([...hand13, t]));
+}
+
+function getRemaining13(p, isDrawn, index) {
+  if (isDrawn) return [...p.hand];
+  const copy = p.hand.filter((_, i) => i !== index);
+  if (p.drawn) copy.push(p.drawn);
+  return copy;
+}
+
+// Returns array of { tile, left } for every winning wait on a 13-tile tenpai hand
+function getWaitsWithCounts(hand13, me) {
+  // Collect all tiles currently visible to this player (own hand, all discards, all melds, dora indicator)
+  const visible = [
+    ...me.hand,
+    ...(me.drawn ? [me.drawn] : []),
+    ...(G.doraInd ? [G.doraInd] : []),
+    ...G.players.flatMap(pl => [...(pl.discards || []), ...(pl.melds || []).flat()])
+  ];
+  const visCounts = getCounts(visible);
+
+  return ALL_UNIQUE_TILES
+    .filter(t => canWin([...hand13, t]))
+    .map(t => {
+      const used = visCounts[tileCode(t)] || 0;
+      return { tile: t, left: Math.max(0, 4 - used) };
+    });
 }
 
 function canDeclareRiichi(p) {
@@ -728,6 +872,32 @@ function finishWin(winnerIdx, winTile, isTsumo) {
   saveState();
 }
 
+/* --- Interactive Riichi Helpers --- */
+function enterRiichiSelectMode() {
+  riichiSelectMode = true;
+  riichiSelectedChoice = null;
+  syncUI();
+}
+
+function cancelRiichiSelectMode() {
+  riichiSelectMode = false;
+  riichiSelectedChoice = null;
+  syncUI();
+}
+
+function previewRiichiDiscard(isDrawn, index) {
+  riichiSelectedChoice = { isDrawn, index };
+  syncUI();
+}
+
+function confirmRiichiDiscard() {
+  if (!riichiSelectedChoice) return;
+  const choice = riichiSelectedChoice;
+  riichiSelectMode = false;
+  riichiSelectedChoice = null;
+  sendAction({ type: 'RIICHI_DISCARD', isDrawn: choice.isDrawn, index: choice.index });
+}
+
 /* --- Rendering --- */
 function createTileEl(t, sizeClass = '') {
   const el = document.createElement('div');
@@ -745,6 +915,8 @@ function createTileEl(t, sizeClass = '') {
 
 function syncUI() {
   if (!G) return;
+
+  document.getElementById('undo-btn').disabled = !G.canUndo;
 
   document.getElementById('conn-status').textContent = isHost
     ? 'Share your link so friends can join on their phones.'
@@ -768,6 +940,38 @@ function syncUI() {
 
   document.getElementById('setup-overlay').classList.add('hidden');
   const seat = mySeat >= 0 ? mySeat : 0;
+
+  // Non-obstructive Turn Banner
+  const banner = document.getElementById('turn-banner');
+  const myZone = document.getElementById('my-zone');
+  const myClaimObj = G.pendingClaims[seat];
+  const isMyClaim = (G.phase === 'claim' && myClaimObj && !myClaimObj.chosen);
+  const isMyTurn = (G.phase === 'discard' && G.turn === seat) || isMyClaim;
+
+  if (G.phase === 'ended') {
+    banner.textContent = 'Hand Complete';
+    banner.classList.remove('my-turn');
+    myZone.classList.remove('my-turn-glow');
+  } else if (isMyClaim) {
+    banner.textContent = '⚡ YOUR CALL! Ron / Pon / Chi / Kan available';
+    banner.classList.add('my-turn');
+    myZone.classList.add('my-turn-glow');
+  } else if (isMyTurn) {
+    banner.textContent = riichiSelectMode
+      ? '🎯 RIICHI: Tap a glowing tile to preview winning waits'
+      : '★ YOUR TURN — Tap a tile to discard';
+    banner.classList.add('my-turn');
+    myZone.classList.add('my-turn-glow');
+  } else if (G.phase === 'claim') {
+    banner.textContent = 'Waiting for other player to call or pass...';
+    banner.classList.remove('my-turn');
+    myZone.classList.remove('my-turn-glow');
+  } else {
+    const activePlayer = G.players[G.turn];
+    banner.textContent = `Waiting on ${activePlayer ? activePlayer.name : 'opponent'}...`;
+    banner.classList.remove('my-turn');
+    myZone.classList.remove('my-turn-glow');
+  }
 
   document.getElementById('score-bar').innerHTML = G.players.map((p, i) => {
     const wind = WIND_LABELS[(i - G.dealer + 4) % 4][0];
@@ -800,64 +1004,140 @@ function syncUI() {
     opp2Hand.appendChild(b);
   });
 
+  // Render My Hand (with Riichi highlighting & lock-out when in Riichi select mode)
   const myHandEl = document.getElementById('my-hand');
   myHandEl.innerHTML = '';
+
   me.hand.forEach((t, idx) => {
     const el = createTileEl(t);
-    el.onclick = () => sendAction({ type: 'DISCARD', index: idx, isDrawn: false });
+    if (riichiSelectMode && G.turn === seat) {
+      const valid = isTenpai(getRemaining13(me, false, idx));
+      if (valid) {
+        el.classList.add('riichi-valid');
+        if (riichiSelectedChoice && !riichiSelectedChoice.isDrawn && riichiSelectedChoice.index === idx) {
+          el.classList.add('riichi-selected');
+        }
+        el.onclick = () => previewRiichiDiscard(false, idx);
+      } else {
+        el.classList.add('riichi-dim');
+      }
+    } else {
+      if (me.riichi && G.turn === seat) el.classList.add('riichi-dim');
+      el.onclick = () => sendAction({ type: 'DISCARD', index: idx, isDrawn: false });
+    }
     myHandEl.appendChild(el);
   });
+
   if (me.drawn) {
     const dEl = createTileEl(me.drawn);
     dEl.classList.add('drawn');
-    dEl.onclick = () => sendAction({ type: 'DISCARD', isDrawn: true });
+    if (riichiSelectMode && G.turn === seat) {
+      const valid = isTenpai(getRemaining13(me, true, -1));
+      if (valid) {
+        dEl.classList.add('riichi-valid');
+        if (riichiSelectedChoice && riichiSelectedChoice.isDrawn) {
+          dEl.classList.add('riichi-selected');
+        }
+        dEl.onclick = () => previewRiichiDiscard(true, -1);
+      } else {
+        dEl.classList.add('riichi-dim');
+      }
+    } else {
+      dEl.onclick = () => sendAction({ type: 'DISCARD', isDrawn: true });
+    }
     myHandEl.appendChild(dEl);
   }
 
   renderMelds('my-melds', me.melds);
   renderDiscards('my-discards', me.discards);
 
+  // Riichi Wait Preview Panel
+  const previewBox = document.getElementById('riichi-preview');
   const actEl = document.getElementById('actions');
   actEl.innerHTML = '';
-  const myClaimObj = G.pendingClaims[seat];
 
-  if (G.phase === 'claim' && myClaimObj && !myClaimObj.chosen) {
-    (myClaimObj.list || []).forEach(c => {
-      const btn = document.createElement('button');
-      if (c.type === 'RON') btn.className = 'danger';
-      btn.textContent = c.type === 'CHI' ? `CHI (${c.nums.join('-')})` : c.type;
-      btn.onclick = () => sendAction({ type: 'CLAIM', claim: c });
-      actEl.appendChild(btn);
-    });
-    const passBtn = document.createElement('button');
-    passBtn.className = 'secondary';
-    passBtn.textContent = 'Pass';
-    passBtn.onclick = () => sendAction({ type: 'PASS' });
-    actEl.appendChild(passBtn);
-  } else if (G.phase === 'discard' && G.turn === seat) {
-    const full14 = [...me.hand, ...(me.drawn ? [me.drawn] : [])];
-    if (full14.length % 3 === 2 && canWin(full14)) {
-      const btn = document.createElement('button');
-      btn.className = 'danger';
-      btn.textContent = 'TSUMO!';
-      btn.onclick = () => sendAction({ type: 'TSUMO' });
-      actEl.appendChild(btn);
+  if (riichiSelectMode && G.turn === seat) {
+    previewBox.classList.remove('hidden');
+    previewBox.innerHTML = '';
+
+    if (!riichiSelectedChoice) {
+      previewBox.innerHTML = `<div style="color:#ffca28; font-weight:bold;">Select a highlighted tile to see your winning waits</div>`;
+    } else {
+      const sub13 = getRemaining13(me, riichiSelectedChoice.isDrawn, riichiSelectedChoice.index);
+      const waits = getWaitsWithCounts(sub13, me);
+      const totalLeft = waits.reduce((acc, w) => acc + w.left, 0);
+
+      const headerDiv = document.createElement('div');
+      headerDiv.innerHTML = `<strong>Winning Waits (${totalLeft} left in wall):</strong>`;
+      previewBox.appendChild(headerDiv);
+
+      const row = document.createElement('div');
+      row.className = 'wait-tiles-row';
+      waits.forEach(w => {
+        const item = document.createElement('div');
+        item.className = 'wait-item';
+        item.appendChild(createTileEl(w.tile, 'small'));
+        const lbl = document.createElement('span');
+        lbl.className = 'wait-count';
+        lbl.textContent = `${w.left} left`;
+        item.appendChild(lbl);
+        row.appendChild(item);
+      });
+      previewBox.appendChild(row);
+
+      const lockBtn = document.createElement('button');
+      lockBtn.className = 'danger';
+      lockBtn.textContent = 'Lock In Riichi & Discard';
+      lockBtn.onclick = confirmRiichiDiscard;
+      actEl.appendChild(lockBtn);
     }
-    if (canDeclareRiichi(me)) {
-      const btn = document.createElement('button');
-      btn.textContent = 'RIICHI (1,000)';
-      btn.onclick = () => sendAction({ type: 'RIICHI' });
-      actEl.appendChild(btn);
-    }
-    if (G.allowCalls) {
-      const counts = getCounts(full14);
-      for (let k in counts) {
-        if (counts[k] === 4) {
-          const btn = document.createElement('button');
-          btn.className = 'secondary';
-          btn.textContent = `KAN (${k.toUpperCase()})`;
-          btn.onclick = () => sendAction({ type: 'CLOSED_KAN', suit: k[0], num: parseInt(k[1]) });
-          actEl.appendChild(btn);
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.className = 'secondary';
+    cancelBtn.textContent = 'Cancel Riichi';
+    cancelBtn.onclick = cancelRiichiSelectMode;
+    actEl.appendChild(cancelBtn);
+  } else {
+    previewBox.classList.add('hidden');
+
+    if (isMyClaim) {
+      (myClaimObj.list || []).forEach(c => {
+        const btn = document.createElement('button');
+        if (c.type === 'RON') btn.className = 'danger';
+        btn.textContent = c.type === 'CHI' ? `CHI (${c.nums.join('-')})` : c.type;
+        btn.onclick = () => sendAction({ type: 'CLAIM', claim: c });
+        actEl.appendChild(btn);
+      });
+      const passBtn = document.createElement('button');
+      passBtn.className = 'secondary';
+      passBtn.textContent = 'Pass';
+      passBtn.onclick = () => sendAction({ type: 'PASS' });
+      actEl.appendChild(passBtn);
+    } else if (G.phase === 'discard' && G.turn === seat) {
+      const full14 = [...me.hand, ...(me.drawn ? [me.drawn] : [])];
+      if (full14.length % 3 === 2 && canWin(full14)) {
+        const btn = document.createElement('button');
+        btn.className = 'danger';
+        btn.textContent = 'TSUMO!';
+        btn.onclick = () => sendAction({ type: 'TSUMO' });
+        actEl.appendChild(btn);
+      }
+      if (canDeclareRiichi(me)) {
+        const btn = document.createElement('button');
+        btn.textContent = 'RIICHI (1,000)';
+        btn.onclick = enterRiichiSelectMode;
+        actEl.appendChild(btn);
+      }
+      if (G.allowCalls) {
+        const counts = getCounts(full14);
+        for (let k in counts) {
+          if (counts[k] === 4) {
+            const btn = document.createElement('button');
+            btn.className = 'secondary';
+            btn.textContent = `KAN (${k.toUpperCase()})`;
+            btn.onclick = () => sendAction({ type: 'CLOSED_KAN', suit: k[0], num: parseInt(k[1]) });
+            actEl.appendChild(btn);
+          }
         }
       }
     }
