@@ -98,6 +98,21 @@
   .tile.riichi-tile { transform: rotate(90deg); margin: 0 3px; }
   .hand .tile:active { transform: translateY(-6px); }
 
+  /* Highlighted Discard Available to Claim */
+  .tile.claim-target {
+    z-index: 15;
+    transform: scale(1.38) translateY(-3px);
+    box-shadow: 0 0 0 2.5px #00e5ff, 0 0 14px 4px rgba(0, 229, 255, 0.95);
+    animation: pulseClaimTile 0.9s infinite alternate ease-in-out;
+  }
+  .tile.riichi-tile.claim-target {
+    transform: rotate(90deg) scale(1.38);
+  }
+  @keyframes pulseClaimTile {
+    from { box-shadow: 0 0 0 2px #00e5ff, 0 0 10px 2px rgba(0, 229, 255, 0.8); }
+    to   { box-shadow: 0 0 0 3px #ffea00, 0 0 18px 6px rgba(255, 234, 0, 1); }
+  }
+
   /* Riichi Selection States */
   .tile.riichi-valid {
     box-shadow: 0 0 0 2px #ffca28, 0 4px 10px rgba(255, 202, 40, 0.85);
@@ -136,7 +151,13 @@
   .hand { display: flex; justify-content: center; flex-wrap: nowrap; gap: 2px; min-height: 40px; width: 100%; }
   .melds { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
   .meld-group { display: flex; gap: 1px; background: rgba(0,0,0,0.25); padding: 2px; border-radius: 4px; }
-  #actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; min-height: 34px; }
+  #actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center; min-height: 34px; }
+
+  .claim-preview-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: rgba(0, 0, 0, 0.55); border: 1.5px solid #00e5ff;
+    padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: bold; color: #00e5ff;
+  }
 
   /* Riichi Wait Preview Panel */
   #riichi-preview {
@@ -165,7 +186,7 @@
   }
   .toggle-box {
     display: flex; justify-content: space-between; align-items: center;
-    background: #fff8e1; border: 1px solid #ffe082; padding: 10px; border-radius: 6px; margin: 10px 0;
+    background: #fff8e1; border: 1px solid #ffe082; padding: 10px; border-radius: 6px; margin: 8px 0;
   }
   .yaku-list { text-align: left; margin: 10px 0; border-top: 1px solid #ddd; border-bottom: 1px solid #ddd; padding: 6px 0; font-size: 13px; }
   .yaku-row { display: flex; justify-content: space-between; margin: 3px 0; font-weight: 600; }
@@ -177,6 +198,7 @@
   <div class="info-group" id="score-bar"></div>
   <div class="info-group">
     <span class="badge" id="call-badge">Calls: ON</span>
+    <span class="badge" id="yaku-badge">Open 1+ Han: ON</span>
     <button class="secondary" id="undo-btn" onclick="sendAction({type:'UNDO'})" disabled>Undo</button>
     <button class="secondary" onclick="shareInviteLink()">Share Link</button>
   </div>
@@ -236,7 +258,14 @@
         <span style="font-weight:bold; font-size:14px;">Allow Pon / Chi / Kan</span>
         <input type="checkbox" id="allow-calls-chk" checked style="width:20px; height:20px;" onchange="toggleCallsSetting()">
       </div>
-      <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
+      <div class="toggle-box">
+        <div style="text-align:left;">
+          <div style="font-weight:bold; font-size:14px;">Require 1+ Han on Open Hands</div>
+          <div style="font-size:11px; color:#555;">Exposed Pon/Chi/Kan hands need a Yaku (not just Dora) to win</div>
+        </div>
+        <input type="checkbox" id="require-open-yaku-chk" checked style="width:20px; height:20px; flex-shrink:0;" onchange="toggleOpenYakuSetting()">
+      </div>
+      <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-top:10px;">
         <button onclick="shareInviteLink()">Copy / Share Link</button>
         <button class="secondary" onclick="fillBotsAndStart()">Start Game (Bots fill empty)</button>
         <button class="danger" onclick="resetTable()">Reset Table</button>
@@ -302,6 +331,7 @@ function defaultState() {
     hostId: myId,
     started: false,
     allowCalls: true,
+    requireOpenYaku: true,
     canUndo: false,
     seats: [
       { name: 'Host (P1)', type: 'human', uid: myId },
@@ -346,6 +376,7 @@ function initTable() {
   tableRef.on('value', (snap) => {
     if (!snap.exists()) return;
     G = snap.val();
+    if (G.requireOpenYaku === undefined) G.requireOpenYaku = true;
     G.seats = G.seats || [];
     G.players = (G.players || []).map(p => ({
       ...p,
@@ -413,6 +444,12 @@ function shareInviteLink() {
 function toggleCallsSetting() {
   if (!isHost) return;
   G.allowCalls = document.getElementById('allow-calls-chk').checked;
+  saveState();
+}
+
+function toggleOpenYakuSetting() {
+  if (!isHost) return;
+  G.requireOpenYaku = document.getElementById('require-open-yaku-chk').checked;
   saveState();
 }
 
@@ -547,7 +584,7 @@ function handleHostAction(seat, act) {
 
     if (act.type === 'TSUMO') {
       const full14 = [...p.hand, ...(p.drawn ? [p.drawn] : [])];
-      if (canWin(full14)) {
+      if (canDeclareWin(seat, full14, true)) {
         pushUndoSnapshot();
         finishWin(seat, p.drawn, true);
       }
@@ -604,7 +641,7 @@ function evaluateClaimsAfterDiscard() {
     const p = G.players[s];
     const list = [];
 
-    if (canWin([...p.hand, t])) list.push({ type: 'RON', prio: 3 });
+    if (canDeclareWin(s, [...p.hand, t], false)) list.push({ type: 'RON', prio: 3 });
 
     if (G.allowCalls && !p.riichi) {
       const matches = p.hand.filter(x => x.suit === t.suit && x.num === t.num);
@@ -707,7 +744,7 @@ function scheduleBotIfNeeded() {
     setTimeout(() => {
       if (G.phase !== 'discard' || G.players[G.turn].type !== 'bot') return;
       const full14 = [...p.hand, ...(p.drawn ? [p.drawn] : [])];
-      if (canWin(full14)) {
+      if (canDeclareWin(G.turn, full14, true)) {
         handleHostAction(G.turn, { type: 'TSUMO' });
       } else {
         handleHostAction(G.turn, { type: 'DISCARD', isDrawn: true });
@@ -739,6 +776,52 @@ function canWin(tiles) {
     }
   }
   return false;
+}
+
+function evaluateHandYaku(playerIdx, full14Tiles, isTsumo) {
+  const p = G.players[playerIdx];
+  const isClosed = (p.melds || []).length === 0;
+  let yaku = [];
+  let han = 0;
+
+  if (p.riichi) { yaku.push(['Riichi', 1]); han += 1; }
+  if (isTsumo && isClosed) { yaku.push(['Menzen Tsumo', 1]); han += 1; }
+  if (full14Tiles.every(t => t.suit !== 'z' && t.num >= 2 && t.num <= 8)) {
+    yaku.push(['Tanyao (All Simples)', 1]); han += 1;
+  }
+
+  const counts = getCounts(full14Tiles);
+  const seatWindNum = ((playerIdx - G.dealer + 4) % 4) + 1;
+  [[5, 'White Dragon'], [6, 'Green Dragon'], [7, 'Red Dragon'], [1, 'East (Round Wind)'], [seatWindNum, 'Seat Wind']].forEach(([n, label]) => {
+    if (counts['z' + n] >= 3) { yaku.push([label, 1]); han += 1; }
+  });
+
+  if (isClosed && Object.values(counts).filter(v => v === 2).length === 7) {
+    yaku.push(['Chiitoitsu (7 Pairs)', 2]); han += 2;
+  }
+
+  const suitsUsed = new Set(full14Tiles.filter(t => t.suit !== 'z').map(t => t.suit));
+  const hasHonors = full14Tiles.some(t => t.suit === 'z');
+  if (suitsUsed.size === 1) {
+    if (hasHonors) { yaku.push(['Honitsu (Half Flush)', isClosed ? 3 : 2]); han += (isClosed ? 3 : 2); }
+    else { yaku.push(['Chinitsu (Full Flush)', isClosed ? 6 : 5]); han += (isClosed ? 6 : 5); }
+  }
+
+  return { yaku, han, isClosed };
+}
+
+// Checks complete 4-meld+pair structure AND enforces the 1-Han minimum on open hands when enabled
+function canDeclareWin(playerIdx, handTiles, isTsumo) {
+  const p = G.players[playerIdx];
+  const full14 = [...handTiles, ...(p.melds || []).flat()];
+  if (!canWin(full14)) return false;
+
+  const isOpen = (p.melds || []).length > 0;
+  if (isOpen && G.requireOpenYaku !== false) {
+    const { han } = evaluateHandYaku(playerIdx, full14, isTsumo);
+    if (han < 1) return false;
+  }
+  return true;
 }
 
 function getCounts(tiles) {
@@ -782,7 +865,6 @@ function getRemaining13(p, isDrawn, index) {
 
 // Returns array of { tile, left } for every winning wait on a 13-tile tenpai hand
 function getWaitsWithCounts(hand13, me) {
-  // Collect all tiles currently visible to this player (own hand, all discards, all melds, dora indicator)
   const visible = [
     ...me.hand,
     ...(me.drawn ? [me.drawn] : []),
@@ -811,31 +893,7 @@ function canDeclareRiichi(p) {
 function finishWin(winnerIdx, winTile, isTsumo) {
   const p = G.players[winnerIdx];
   const allTiles = [...p.hand, ...(p.drawn ? [p.drawn] : []), ...(isTsumo ? [] : [winTile]), ...p.melds.flat()];
-  const isClosed = p.melds.length === 0;
-  let yaku = [], han = 0;
-
-  if (p.riichi) { yaku.push(['Riichi', 1]); han += 1; }
-  if (isTsumo && isClosed) { yaku.push(['Menzen Tsumo', 1]); han += 1; }
-  if (allTiles.every(t => t.suit !== 'z' && t.num >= 2 && t.num <= 8)) {
-    yaku.push(['Tanyao (All Simples)', 1]); han += 1;
-  }
-
-  const counts = getCounts(allTiles);
-  const seatWindNum = ((winnerIdx - G.dealer + 4) % 4) + 1;
-  [[5, 'White Dragon'], [6, 'Green Dragon'], [7, 'Red Dragon'], [1, 'East (Round Wind)'], [seatWindNum, 'Seat Wind']].forEach(([n, label]) => {
-    if (counts['z' + n] >= 3) { yaku.push([label, 1]); han += 1; }
-  });
-
-  if (isClosed && Object.values(counts).filter(v => v === 2).length === 7) {
-    yaku.push(['Chiitoitsu (7 Pairs)', 2]); han += 2;
-  }
-
-  const suitsUsed = new Set(allTiles.filter(t => t.suit !== 'z').map(t => t.suit));
-  const hasHonors = allTiles.some(t => t.suit === 'z');
-  if (suitsUsed.size === 1) {
-    if (hasHonors) { yaku.push(['Honitsu (Half Flush)', isClosed ? 3 : 2]); han += (isClosed ? 3 : 2); }
-    else { yaku.push(['Chinitsu (Full Flush)', isClosed ? 6 : 5]); han += (isClosed ? 6 : 5); }
-  }
+  let { yaku, han } = evaluateHandYaku(winnerIdx, allTiles, isTsumo);
 
   if (yaku.length === 0) { yaku.push(['Base Hand', 1]); han += 1; }
 
@@ -879,6 +937,11 @@ function enterRiichiSelectMode() {
   syncUI();
 }
 
+function clearRiichiChoice() {
+  riichiSelectedChoice = null;
+  syncUI();
+}
+
 function cancelRiichiSelectMode() {
   riichiSelectMode = false;
   riichiSelectedChoice = null;
@@ -917,6 +980,7 @@ function syncUI() {
   if (!G) return;
 
   document.getElementById('undo-btn').disabled = !G.canUndo;
+  const openYakuOn = G.requireOpenYaku !== false;
 
   document.getElementById('conn-status').textContent = isHost
     ? 'Share your link so friends can join on their phones.'
@@ -924,14 +988,20 @@ function syncUI() {
   document.getElementById('host-controls').classList.toggle('hidden', !isHost);
   document.getElementById('guest-wait').classList.toggle('hidden', isHost);
 
+  if (isHost) {
+    document.getElementById('allow-calls-chk').checked = G.allowCalls;
+    document.getElementById('require-open-yaku-chk').checked = openYakuOn;
+  }
+
   document.getElementById('seat-list').innerHTML = G.seats.map((s, i) => `
     <div class="seat-row">
-      <strong>${WIND_LABELS[i]}</strong>
+      <strong>P${i + 1} (${WIND_LABELS[i]})</strong>
       <span>${s.name} ${i === mySeat ? '(You)' : ''}</span>
       <span style="font-size:12px; color:#666;">${s.type === 'empty' ? 'Open' : s.type === 'bot' ? 'Bot' : 'Ready'}</span>
     </div>
   `).join('');
   document.getElementById('call-badge').textContent = `Calls: ${G.allowCalls ? 'ON' : 'OFF'}`;
+  document.getElementById('yaku-badge').textContent = `Open 1+ Han: ${openYakuOn ? 'ON' : 'OFF'}`;
 
   if (!G.started) {
     document.getElementById('setup-overlay').classList.remove('hidden');
@@ -941,7 +1011,7 @@ function syncUI() {
   document.getElementById('setup-overlay').classList.add('hidden');
   const seat = mySeat >= 0 ? mySeat : 0;
 
-  // Non-obstructive Turn Banner
+  // Turn Banner (does NOT reveal when waiting on another player's claim)
   const banner = document.getElementById('turn-banner');
   const myZone = document.getElementById('my-zone');
   const myClaimObj = G.pendingClaims[seat];
@@ -962,20 +1032,19 @@ function syncUI() {
       : '★ YOUR TURN — Tap a tile to discard';
     banner.classList.add('my-turn');
     myZone.classList.add('my-turn-glow');
-  } else if (G.phase === 'claim') {
-    banner.textContent = 'Waiting for other player to call or pass...';
-    banner.classList.remove('my-turn');
-    myZone.classList.remove('my-turn-glow');
   } else {
-    const activePlayer = G.players[G.turn];
+    const nextSeat = (G.phase === 'claim' && G.lastDiscard)
+      ? (G.lastDiscard.from + 1) % 4
+      : G.turn;
+    const activePlayer = G.players[nextSeat];
     banner.textContent = `Waiting on ${activePlayer ? activePlayer.name : 'opponent'}...`;
     banner.classList.remove('my-turn');
     myZone.classList.remove('my-turn-glow');
   }
 
+  // Top Score Bar using P1, P2, P3, P4
   document.getElementById('score-bar').innerHTML = G.players.map((p, i) => {
-    const wind = WIND_LABELS[(i - G.dealer + 4) % 4][0];
-    return `<span class="badge ${i === G.turn ? 'active-turn' : ''}">${wind}:${p.score.toLocaleString()}</span>`;
+    return `<span class="badge ${i === G.turn ? 'active-turn' : ''}">P${i + 1}:${p.score.toLocaleString()}</span>`;
   }).join('');
 
   document.getElementById('round-label').textContent = `East ${G.roundNum}`;
@@ -986,14 +1055,16 @@ function syncUI() {
 
   const rel = [0, 1, 2, 3].map(off => (seat + off) % 4);
   const me = G.players[rel[0]];
+  const claimSourceSeat = (G.phase === 'claim' && G.lastDiscard) ? G.lastDiscard.from : -1;
 
   document.getElementById('my-label').textContent = `${me.name} (${WIND_LABELS[(rel[0] - G.dealer + 4) % 4]}) ${me.riichi ? '⚡RIICHI' : ''}`;
   [1, 2, 3].forEach(off => {
-    const op = G.players[rel[off]];
-    const w = WIND_LABELS[(rel[off] - G.dealer + 4) % 4];
+    const oppSeat = rel[off];
+    const op = G.players[oppSeat];
+    const w = WIND_LABELS[(oppSeat - G.dealer + 4) % 4];
     document.getElementById(`opp${off}-label`).textContent = `${op.name} (${w}) ${op.riichi ? '⚡' : ''}`;
     renderMelds(`opp${off}-melds`, op.melds);
-    renderDiscards(`opp${off}-discards`, op.discards);
+    renderDiscards(`opp${off}-discards`, op.discards, oppSeat === claimSourceSeat);
   });
 
   const opp2Hand = document.getElementById('opp2-hand');
@@ -1049,9 +1120,9 @@ function syncUI() {
   }
 
   renderMelds('my-melds', me.melds);
-  renderDiscards('my-discards', me.discards);
+  renderDiscards('my-discards', me.discards, rel[0] === claimSourceSeat);
 
-  // Riichi Wait Preview Panel
+  // Riichi Wait Preview Panel & Action Buttons
   const previewBox = document.getElementById('riichi-preview');
   const actEl = document.getElementById('actions');
   actEl.innerHTML = '';
@@ -1062,6 +1133,12 @@ function syncUI() {
 
     if (!riichiSelectedChoice) {
       previewBox.innerHTML = `<div style="color:#ffca28; font-weight:bold;">Select a highlighted tile to see your winning waits</div>`;
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.className = 'secondary';
+      cancelBtn.textContent = 'Cancel Riichi';
+      cancelBtn.onclick = cancelRiichiSelectMode;
+      actEl.appendChild(cancelBtn);
     } else {
       const sub13 = getRemaining13(me, riichiSelectedChoice.isDrawn, riichiSelectedChoice.index);
       const waits = getWaitsWithCounts(sub13, me);
@@ -1090,17 +1167,25 @@ function syncUI() {
       lockBtn.textContent = 'Lock In Riichi & Discard';
       lockBtn.onclick = confirmRiichiDiscard;
       actEl.appendChild(lockBtn);
-    }
 
-    const cancelBtn = document.createElement('button');
-    cancelBtn.className = 'secondary';
-    cancelBtn.textContent = 'Cancel Riichi';
-    cancelBtn.onclick = cancelRiichiSelectMode;
-    actEl.appendChild(cancelBtn);
+      const backBtn = document.createElement('button');
+      backBtn.className = 'secondary';
+      backBtn.textContent = 'Back to Tile Options';
+      backBtn.onclick = clearRiichiChoice;
+      actEl.appendChild(backBtn);
+    }
   } else {
     previewBox.classList.add('hidden');
 
     if (isMyClaim) {
+      if (G.lastDiscard && G.lastDiscard.tile) {
+        const pill = document.createElement('div');
+        pill.className = 'claim-preview-pill';
+        pill.innerHTML = `<span>Claim:</span>`;
+        pill.appendChild(createTileEl(G.lastDiscard.tile, 'small'));
+        actEl.appendChild(pill);
+      }
+
       (myClaimObj.list || []).forEach(c => {
         const btn = document.createElement('button');
         if (c.type === 'RON') btn.className = 'danger';
@@ -1115,7 +1200,7 @@ function syncUI() {
       actEl.appendChild(passBtn);
     } else if (G.phase === 'discard' && G.turn === seat) {
       const full14 = [...me.hand, ...(me.drawn ? [me.drawn] : [])];
-      if (full14.length % 3 === 2 && canWin(full14)) {
+      if (full14.length % 3 === 2 && canDeclareWin(seat, full14, true)) {
         const btn = document.createElement('button');
         btn.className = 'danger';
         btn.textContent = 'TSUMO!';
@@ -1170,10 +1255,17 @@ function renderMelds(elId, melds) {
   });
 }
 
-function renderDiscards(elId, discards) {
+function renderDiscards(elId, discards, highlightLast = false) {
   const el = document.getElementById(elId);
   el.innerHTML = '';
-  (discards || []).forEach(t => el.appendChild(createTileEl(t, 'small')));
+  const list = discards || [];
+  list.forEach((t, idx) => {
+    const tileEl = createTileEl(t, 'small');
+    if (highlightLast && idx === list.length - 1) {
+      tileEl.classList.add('claim-target');
+    }
+    el.appendChild(tileEl);
+  });
 }
 
 initTable();
