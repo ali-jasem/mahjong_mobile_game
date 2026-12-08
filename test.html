@@ -98,7 +98,7 @@
   .tile.riichi-tile { transform: rotate(90deg); margin: 0 3px; }
   .hand .tile:active { transform: translateY(-6px); }
 
-  /* Highlighted Discard Available to Claim */
+  /* Highlighted Discard Available to Claim (visible only to the player who can claim) */
   .tile.claim-target {
     z-index: 15;
     transform: scale(1.38) translateY(-3px);
@@ -152,12 +152,6 @@
   .melds { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
   .meld-group { display: flex; gap: 1px; background: rgba(0,0,0,0.25); padding: 2px; border-radius: 4px; }
   #actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center; min-height: 34px; }
-
-  .claim-preview-pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    background: rgba(0, 0, 0, 0.55); border: 1.5px solid #00e5ff;
-    padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: bold; color: #00e5ff;
-  }
 
   /* Riichi Wait Preview Panel */
   #riichi-preview {
@@ -810,14 +804,15 @@ function evaluateHandYaku(playerIdx, full14Tiles, isTsumo) {
   return { yaku, han, isClosed };
 }
 
-// Checks complete 4-meld+pair structure AND enforces the 1-Han minimum on open hands when enabled
-function canDeclareWin(playerIdx, handTiles, isTsumo) {
+// Checks complete meld+pair structure on CLOSED tiles only (open melds are already locked)
+// AND enforces the 1-Han minimum on open hands when enabled
+function canDeclareWin(playerIdx, closedHandTiles, isTsumo) {
   const p = G.players[playerIdx];
-  const full14 = [...handTiles, ...(p.melds || []).flat()];
-  if (!canWin(full14)) return false;
+  if (!canWin(closedHandTiles)) return false;
 
   const isOpen = (p.melds || []).length > 0;
   if (isOpen && G.requireOpenYaku !== false) {
+    const full14 = [...closedHandTiles, ...(p.melds || []).flat()];
     const { han } = evaluateHandYaku(playerIdx, full14, isTsumo);
     if (han < 1) return false;
   }
@@ -1055,7 +1050,8 @@ function syncUI() {
 
   const rel = [0, 1, 2, 3].map(off => (seat + off) % 4);
   const me = G.players[rel[0]];
-  const claimSourceSeat = (G.phase === 'claim' && G.lastDiscard) ? G.lastDiscard.from : -1;
+  // Only highlight the claimable tile for the player who actually has a call option
+  const claimSourceSeat = (isMyClaim && G.lastDiscard) ? G.lastDiscard.from : -1;
 
   document.getElementById('my-label').textContent = `${me.name} (${WIND_LABELS[(rel[0] - G.dealer + 4) % 4]}) ${me.riichi ? '⚡RIICHI' : ''}`;
   [1, 2, 3].forEach(off => {
@@ -1178,14 +1174,6 @@ function syncUI() {
     previewBox.classList.add('hidden');
 
     if (isMyClaim) {
-      if (G.lastDiscard && G.lastDiscard.tile) {
-        const pill = document.createElement('div');
-        pill.className = 'claim-preview-pill';
-        pill.innerHTML = `<span>Claim:</span>`;
-        pill.appendChild(createTileEl(G.lastDiscard.tile, 'small'));
-        actEl.appendChild(pill);
-      }
-
       (myClaimObj.list || []).forEach(c => {
         const btn = document.createElement('button');
         if (c.type === 'RON') btn.className = 'danger';
